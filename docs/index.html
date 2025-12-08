@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Advanced GeoTIFF/COG Viewer with MapLibre GL JS</title>
+    
+    <!-- MapLibre GL JS -->
+    <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+    
+    <!-- GeoTIFF.js -->
+    <script src="https://cdn.jsdelivr.net/npm/geotiff@2.1.3/dist-browser/geotiff.js"></script>
+    
+    <!-- Plotty for color scales -->
+    <script src="https://cdn.jsdelivr.net/npm/plotty@0.4.11/src/plotty.min.js"></script>
+    
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            overflow: hidden;
+        }
+        
+        #map {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 100%;
+        }
+        
+        /* ドロップゾーンオーバーレイ */
+        #drop-zone {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+            z-index: 1000;
+            transition: all 0.3s ease;
+        }
+        
+        #drop-zone.drag-over {
+            background: rgba(59, 130, 246, 0.5);
+        }
+        
+        #drop-zone.hidden {
+            opacity: 0;
+        }
+        
+        .drop-message {
+            background: white;
+            padding: 3rem 4rem;
+            border-radius: 1rem;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+            text-align: center;
+            max-width: 90%;
+        }
+        
+        .drop-message h2 {
+            font-size: 2rem;
+            color: #1e40af;
+            margin-bottom: 1rem;
+        }
+        
+        .drop-message p {
+            color: #6b7280;
+            font-size: 1.1rem;
+        }
+        
+        /* レイヤマネージャー */
+        #layer-manager {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+            max-width: 350px;
+            max-height: 80vh;
+            overflow-y: auto;
+            z-index: 100;
+            padding: 1rem;
+        }
+        
+        #layer-manager h3 {
+            font-size: 1rem;
+            margin-bottom: 0.75rem;
+            color: #1f2937;
+            border-bottom: 2px solid #e5e7eb;
+            padding-bottom: 0.5rem;
+        }
+        
+        .layer-item {
+            background: #f9fafb;
+            padding: 0.75rem;
+            margin-bottom: 0.75rem;
+            border-radius: 6px;
+            border-left: 4px solid #3b82f6;
+        }
+        
+        .layer-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 0.5rem;
+        }
+        
+        .layer-name {
+            font-weight: 600;
+            font-size: 0.9rem;
+            color: #1f2937;
+            flex: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        
+        .layer-controls {
+            display: flex;
+            gap: 0.5rem;
+        }
+        
+        .layer-btn {
+            background: white;
+            border: 1px solid #d1d5db;
+            border-radius: 4px;
+            padding: 0.25rem 0.5rem;
+            cursor: pointer;
+            font-size: 0.8rem;
+            transition: all 0.2s;
+        }
+        
+        .layer-btn:hover {
+            background: #f3f4f6;
+        }
+        
+        .layer-btn.delete {
+            color: #dc2626;
+        }
+        
+        .layer-info {
+            font-size: 0.75rem;
+            color: #6b7280;
+            margin-bottom: 0.5rem;
+            line-height: 1.4;
+        }
+        
+        .layer-info strong {
+            color: #1f2937;
+        }
+        
+        .opacity-control {
+            margin-top: 0.5rem;
+        }
+        
+        .opacity-control label {
+            font-size: 0.75rem;
+            color: #6b7280;
+            display: block;
+            margin-bottom: 0.25rem;
+        }
+        
+        .opacity-control input[type="range"] {
+            width: 100%;
+            height: 4px;
+            border-radius: 2px;
+            background: #d1d5db;
+            outline: none;
+            -webkit-appearance: none;
+        }
+        
+        .opacity-control input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #3b82f6;
+            cursor: pointer;
+        }
+        
+        .opacity-control input[type="range"]::-moz-range-thumb {
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #3b82f6;
+            cursor: pointer;
+            border: none;
+        }
+        
+        /* プログレスインジケーター */
+        #progress-container {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            padding: 2rem;
+            border-radius: 8px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+            z-index: 2000;
+            min-width: 300px;
+            display: none;
+        }
+        
+        #progress-container.active {
+            display: block;
+        }
+        
+        .progress-title {
+            font-size: 1.1rem;
+            font-weight: 600;
+            margin-bottom: 1rem;
+            color: #1f2937;
+        }
+        
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background: #e5e7eb;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-bottom: 0.75rem;
+        }
+        
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #3b82f6, #2563eb);
+            transition: width 0.3s ease;
+            width: 0%;
+        }
+        
+        .progress-message {
+            font-size: 0.9rem;
+            color: #6b7280;
+            text-align: center;
+        }
+        
+        /* エラーメッセージ */
+        #error-container {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #fee2e2;
+            color: #991b1b;
+            padding: 1rem 1.5rem;
+            border-radius: 8px;
+            border-left: 4px solid #dc2626;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+            z-index: 3000;
+            display: none;
+            max-width: 90%;
+        }
+        
+        #error-container.active {
+            display: block;
+        }
+        
+        @media (max-width: 768px) {
+            #layer-manager {
+                max-width: calc(100% - 20px);
+                right: 10px;
+                max-height: 60vh;
+            }
+            
+            .drop-message {
+                padding: 2rem;
+            }
+            
+            .drop-message h2 {
+                font-size: 1.5rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    
+    <!-- ドロップゾーンオーバーレイ -->
+    <div id="drop-zone">
+        <div class="drop-message">
+            <h2>📍 GeoTIFF / COG Viewer</h2>
+            <p>GeoTIFF または Cloud Optimized GeoTIFF (COG) を<br>ここにドラッグ＆ドロップしてください</p>
+        </div>
+    </div>
+    
+    <!-- レイヤマネージャー -->
+    <div id="layer-manager">
+        <h3>🗂️ レイヤ管理</h3>
+        <div id="layer-list"></div>
+    </div>
+    
+    <!-- プログレスインジケーター -->
+    <div id="progress-container">
+        <div class="progress-title">読み込み中...</div>
+        <div class="progress-bar">
+            <div class="progress-fill" id="progress-fill"></div>
+        </div>
+        <div class="progress-message" id="progress-message">ファイルを解析しています...</div>
+    </div>
+    
+    <!-- エラーメッセージ -->
+    <div id="error-container" id="error-container">
+        <span id="error-message"></span>
+    </div>
+
+    <script>
+        // グローバル変数
+        let map;
+        let layers = [];
+        let layerIdCounter = 0;
+        
+        // MapLibre GL JSの初期化
+        function initMap() {
+            map = new maplibregl.Map({
+                container: 'map',
+                style: {
+                    version: 8,
+                    sources: {
+                        'osm': {
+                            type: 'raster',
+                            tiles: [
+                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+                            ],
+                            tileSize: 256,
+                            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                        }
+                    },
+                    layers: [{
+                        id: 'osm-layer',
+                        type: 'raster',
+                        source: 'osm',
+                        minzoom: 0,
+                        maxzoom: 19
+                    }]
+                },
+                center: [139.7, 35.7], // 東京
+                zoom: 5
+            });
+            
+            map.addControl(new maplibregl.NavigationControl());
+            
+            // 3秒後にドロップゾーンを半透明化
+            setTimeout(() => {
+                document.getElementById('drop-zone').classList.add('hidden');
+            }, 3000);
+        }
+        
+        // ドラッグ＆ドロップイベントの設定
+        function setupDragDrop() {
+            const dropZone = document.getElementById('drop-zone');
+            const body = document.body;
+            
+            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+                body.addEventListener(eventName, preventDefaults, false);
+            });
+            
+            function preventDefaults(e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            
+            ['dragenter', 'dragover'].forEach(eventName => {
+                body.addEventListener(eventName, () => {
+                    dropZone.classList.remove('hidden');
+                    dropZone.classList.add('drag-over');
+                });
+            });
+            
+            ['dragleave', 'drop'].forEach(eventName => {
+                body.addEventListener(eventName, () => {
+                    dropZone.classList.remove('drag-over');
+                    setTimeout(() => {
+                        if (layers.length > 0) {
+                            dropZone.classList.add('hidden');
+                        }
+                    }, 300);
+                });
+            });
+            
+            body.addEventListener('drop', handleDrop);
+        }
+        
+        // ファイルドロップハンドラ
+        async function handleDrop(e) {
+            const files = e.dataTransfer.files;
+            
+            for (let file of files) {
+                if (file.name.toLowerCase().endsWith('.tif') || file.name.toLowerCase().endsWith('.tiff')) {
+                    await processGeoTIFF(file);
+                }
+            }
+        }
+        
+        // GeoTIFF処理のメイン関数
+        async function processGeoTIFF(file) {
+            showProgress('ファイルを読み込んでいます...');
+            
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer);
+                
+                // COG判定
+                const isCOG = await detectCOG(tiff);
+                
+                updateProgress(30, isCOG ? '✓ COG検出済み' : '通常のGeoTIFF');
+                
+                // 最初の画像を取得
+                const image = await tiff.getImage();
+                const bbox = image.getBoundingBox();
+                const width = image.getWidth();
+                const height = image.getHeight();
+                const samplesPerPixel = image.getSamplesPerPixel();
+                
+                // GeoTIFF情報の詳細分析
+                const geoInfo = analyzeGeoTIFF(image, isCOG);
+                
+                updateProgress(50, 'ラスターデータを読み込んでいます...');
+                
+                // ラスターデータの読み込み
+                const rasters = await image.readRasters();
+                
+                updateProgress(70, 'レイヤを作成しています...');
+                
+                // Canvas作成とレンダリング
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                
+                // レンダリングタイプに応じた処理
+                if (samplesPerPixel >= 3) {
+                    // RGBまたはRGBA
+                    renderRGB(ctx, rasters, width, height, samplesPerPixel);
+                } else {
+                    // 単バンド - カラースケール適用
+                    renderSingleBand(ctx, rasters[0], width, height);
+                }
+                
+                // Canvas to Base64
+                const imageData = canvas.toDataURL('image/png');
+                
+                // 境界座標の変換 (EPSG:4326想定)
+                const bounds = [
+                    [bbox[0], bbox[1]], // 南西
+                    [bbox[2], bbox[3]]  // 北東
+                ];
+                
+                // レイヤIDの生成
+                const layerId = `geotiff-layer-${layerIdCounter++}`;
+                
+                // MapLibreにラスターソースとレイヤを追加
+                map.addSource(layerId, {
+                    type: 'image',
+                    url: imageData,
+                    coordinates: [
+                        [bbox[0], bbox[3]], // 北西
+                        [bbox[2], bbox[3]], // 北東
+                        [bbox[2], bbox[1]], // 南東
+                        [bbox[0], bbox[1]]  // 南西
+                    ]
+                });
+                
+                map.addLayer({
+                    id: layerId,
+                    type: 'raster',
+                    source: layerId,
+                    paint: {
+                        'raster-opacity': 0.8
+                    }
+                });
+                
+                // レイヤ情報を保存
+                const layerInfo = {
+                    id: layerId,
+                    name: file.name,
+                    visible: true,
+                    opacity: 0.8,
+                    bounds: bounds,
+                    info: geoInfo
+                };
+                
+                layers.push(layerInfo);
+                
+                // レイヤマネージャーUI更新
+                updateLayerManager();
+                
+                // 地図を該当範囲に移動
+                map.fitBounds(bounds, { padding: 50, duration: 1000 });
+                
+                updateProgress(100, '✓ 完了!');
+                setTimeout(hideProgress, 500);
+                
+            } catch (error) {
+                console.error('GeoTIFF処理エラー:', error);
+                showError(`エラー: ${error.message}`);
+                hideProgress();
+            }
+        }
+        
+        // COG判定関数
+        async function detectCOG(tiff) {
+            try {
+                const image = await tiff.getImage();
+                const fileDirectory = image.fileDirectory;
+                
+                // COGの特徴:
+                // 1. タイル構造 (TileWidth, TileLength)
+                // 2. 複数のオーバービュー (IFD)
+                const isTiled = fileDirectory.TileWidth && fileDirectory.TileLength;
+                
+                // IFDの数を確認 (オーバービュー)
+                let imageCount = 1;
+                try {
+                    for (let i = 1; i < 10; i++) {
+                        await tiff.getImage(i);
+                        imageCount++;
+                    }
+                } catch (e) {
+                    // これ以上画像がない
+                }
+                
+                return isTiled && imageCount > 1;
+            } catch (error) {
+                return false;
+            }
+        }
+        
+        // GeoTIFF詳細分析
+        function analyzeGeoTIFF(image, isCOG) {
+            const width = image.getWidth();
+            const height = image.getHeight();
+            const samplesPerPixel = image.getSamplesPerPixel();
+            const bitsPerSample = image.getBitsPerSample();
+            const sampleFormat = image.getSampleFormat();
+            const fileDirectory = image.fileDirectory;
+            
+            let typeDescription = '';
+            let dataTypeDescription = '';
+            
+            // データタイプの判定
+            if (samplesPerPixel === 1) {
+                typeDescription = '単バンド (DEM/標高データ/温度データなど)';
+            } else if (samplesPerPixel === 3) {
+                typeDescription = 'RGB (3バンド)';
+            } else if (samplesPerPixel === 4) {
+                typeDescription = 'RGBA (4バンド、透過あり)';
+            } else {
+                typeDescription = `マルチバンド (${samplesPerPixel}バンド)`;
+            }
+            
+            // ビット深度とサンプルフォーマット
+            const bits = bitsPerSample[0];
+            const format = sampleFormat ? sampleFormat[0] : 1;
+            
+            if (format === 1) {
+                dataTypeDescription = `符号なし整数 ${bits}bit`;
+            } else if (format === 2) {
+                dataTypeDescription = `符号付き整数 ${bits}bit`;
+            } else if (format === 3) {
+                dataTypeDescription = `浮動小数点 ${bits}bit`;
+            }
+            
+            // タイル構造
+            const tileInfo = fileDirectory.TileWidth 
+                ? `タイル構造: ${fileDirectory.TileWidth}×${fileDirectory.TileLength}`
+                : 'ストリップ構造';
+            
+            return {
+                type: typeDescription,
+                dataType: dataTypeDescription,
+                size: `${width} × ${height} ピクセル`,
+                tileInfo: tileInfo,
+                isCOG: isCOG ? 'Cloud Optimized GeoTIFF (COG)' : '通常のGeoTIFF'
+            };
+        }
+        
+        // RGB/RGBAレンダリング
+        function renderRGB(ctx, rasters, width, height, samplesPerPixel) {
+            const imageData = ctx.createImageData(width, height);
+            const data = imageData.data;
+            
+            for (let i = 0; i < width * height; i++) {
+                data[i * 4] = rasters[0][i];     // R
+                data[i * 4 + 1] = rasters[1][i]; // G
+                data[i * 4 + 2] = rasters[2][i]; // B
+                data[i * 4 + 3] = samplesPerPixel === 4 ? rasters[3][i] : 255; // A
+            }
+            
+            ctx.putImageData(imageData, 0, 0);
+        }
+        
+        // 単バンドレンダリング (カラースケール適用)
+        function renderSingleBand(ctx, raster, width, height) {
+            // 最小値・最大値の計算
+            let min = Infinity;
+            let max = -Infinity;
+            
+            for (let i = 0; i < raster.length; i++) {
+                const val = raster[i];
+                if (val !== null && val !== undefined && !isNaN(val)) {
+                    if (val < min) min = val;
+                    if (val > max) max = val;
+                }
+            }
+            
+            const imageData = ctx.createImageData(width, height);
+            const data = imageData.data;
+            
+            // Viridisカラーマップ (簡易版)
+            const viridis = [
+                [68, 1, 84], [72, 40, 120], [62, 73, 137], [49, 104, 142],
+                [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89],
+                [180, 222, 44], [253, 231, 37]
+            ];
+            
+            for (let i = 0; i < raster.length; i++) {
+                const val = raster[i];
+                
+                if (val === null || val === undefined || isNaN(val)) {
+                    data[i * 4 + 3] = 0; // 透明
+                    continue;
+                }
+                
+                // 正規化 (0-1)
+                const normalized = (val - min) / (max - min);
+                const colorIndex = Math.min(Math.floor(normalized * (viridis.length - 1)), viridis.length - 1);
+                const color = viridis[colorIndex];
+                
+                data[i * 4] = color[0];     // R
+                data[i * 4 + 1] = color[1]; // G
+                data[i * 4 + 2] = color[2]; // B
+                data[i * 4 + 3] = 255;      // A
+            }
+            
+            ctx.putImageData(imageData, 0, 0);
+        }
+        
+        // レイヤマネージャーUI更新
+        function updateLayerManager() {
+            const layerList = document.getElementById('layer-list');
+            layerList.innerHTML = '';
+            
+            // レイヤを逆順で表示 (最新が上)
+            for (let i = layers.length - 1; i >= 0; i--) {
+                const layer = layers[i];
+                
+                const layerItem = document.createElement('div');
+                layerItem.className = 'layer-item';
+                
+                layerItem.innerHTML = `
+                    <div class="layer-header">
+                        <div class="layer-name" title="${layer.name}">${layer.name}</div>
+                        <div class="layer-controls">
+                            <button class="layer-btn toggle" data-id="${layer.id}">
+                                ${layer.visible ? '👁️' : '👁️‍🗨️'}
+                            </button>
+                            <button class="layer-btn delete" data-id="${layer.id}">🗑️</button>
+                        </div>
+                    </div>
+                    <div class="layer-info">
+                        <strong>タイプ:</strong> ${layer.info.type}<br>
+                        <strong>データ:</strong> ${layer.info.dataType}<br>
+                        <strong>サイズ:</strong> ${layer.info.size}<br>
+                        <strong>構造:</strong> ${layer.info.tileInfo}<br>
+                        <strong>形式:</strong> ${layer.info.isCOG}
+                    </div>
+                    <div class="opacity-control">
+                        <label>透明度: ${Math.round(layer.opacity * 100)}%</label>
+                        <input type="range" min="0" max="100" value="${layer.opacity * 100}" 
+                               class="opacity-slider" data-id="${layer.id}">
+                    </div>
+                `;
+                
+                layerList.appendChild(layerItem);
+            }
+            
+            // イベントリスナーの設定
+            document.querySelectorAll('.layer-btn.toggle').forEach(btn => {
+                btn.addEventListener('click', toggleLayer);
+            });
+            
+            document.querySelectorAll('.layer-btn.delete').forEach(btn => {
+                btn.addEventListener('click', deleteLayer);
+            });
+            
+            document.querySelectorAll('.opacity-slider').forEach(slider => {
+                slider.addEventListener('input', updateOpacity);
+            });
+        }
+        
+        // レイヤ表示/非表示切り替え
+        function toggleLayer(e) {
+            const layerId = e.target.dataset.id;
+            const layer = layers.find(l => l.id === layerId);
+            
+            if (layer) {
+                layer.visible = !layer.visible;
+                map.setLayoutProperty(
+                    layerId,
+                    'visibility',
+                    layer.visible ? 'visible' : 'none'
+                );
+                updateLayerManager();
+            }
+        }
+        
+        // レイヤ削除
+        function deleteLayer(e) {
+            const layerId = e.target.dataset.id;
+            
+            // Mapから削除
+            if (map.getLayer(layerId)) {
+                map.removeLayer(layerId);
+            }
+            if (map.getSource(layerId)) {
+                map.removeSource(layerId);
+            }
+            
+            // 配列から削除
+            layers = layers.filter(l => l.id !== layerId);
+            
+            updateLayerManager();
+            
+            // レイヤが0になったらドロップゾーンを再表示
+            if (layers.length === 0) {
+                document.getElementById('drop-zone').classList.remove('hidden');
+            }
+        }
+        
+        // 透明度更新
+        function updateOpacity(e) {
+            const layerId = e.target.dataset.id;
+            const opacity = parseFloat(e.target.value) / 100;
+            const layer = layers.find(l => l.id === layerId);
+            
+            if (layer) {
+                layer.opacity = opacity;
+                map.setPaintProperty(layerId, 'raster-opacity', opacity);
+                
+                // ラベル更新
+                const label = e.target.previousElementSibling;
+                label.textContent = `透明度: ${Math.round(opacity * 100)}%`;
+            }
+        }
+        
+        // プログレス表示
+        function showProgress(message) {
+            const container = document.getElementById('progress-container');
+            const fill = document.getElementById('progress-fill');
+            const msg = document.getElementById('progress-message');
+            
+            container.classList.add('active');
+            fill.style.width = '0%';
+            msg.textContent = message;
+        }
+        
+        function updateProgress(percent, message) {
+            const fill = document.getElementById('progress-fill');
+            const msg = document.getElementById('progress-message');
+            
+            fill.style.width = `${percent}%`;
+            if (message) {
+                msg.textContent = message;
+            }
+        }
+        
+        function hideProgress() {
+            const container = document.getElementById('progress-container');
+            container.classList.remove('active');
+        }
+        
+        // エラー表示
+        function showError(message) {
+            const container = document.getElementById('error-container');
+            const msg = document.getElementById('error-message');
+            
+            msg.textContent = message;
+            container.classList.add('active');
+            
+            setTimeout(() => {
+                container.classList.remove('active');
+            }, 5000);
+        }
+        
+        // 初期化
+        document.addEventListener('DOMContentLoaded', () => {
+            initMap();
+            setupDragDrop();
+        });
+    </script>
+</body>
+</html>
